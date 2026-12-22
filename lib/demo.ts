@@ -1,56 +1,73 @@
 /**
- * Jeux de donnees fictifs de demonstration.
- *
- * Centralises ici pour deux raisons : les chemins ne sont declares qu'une fois,
- * et chaque module peut charger l'exemple dont il a besoin sans dependre du
- * module precedent. En demonstration, on ne veut jamais avoir a expliquer
- * "il faut d'abord aller dans l'onglet 1".
+ * Chargement de la démonstration, et messages d'erreur de lecture.
  */
-import { parsePlan } from "./parse-acp";
-import { extractPdfText } from "./pdf";
-import type { ParsedPlan } from "./types";
+import { EMPTY_CAMPAIGN, newCoversheet, type Campaign } from "./campaign";
+import { embedded } from "./pdf";
+import { requirementKey } from "./requirements";
+import { blockKeyOf, knownRequirementsFor, type TemplateLibrary } from "./templates";
 
 export const DEMO_FILES = {
-  acp: "/fixtures/ACP-27-CER-0114_Iss3.pdf",
-  substantiation: "/fixtures/DOC-27-SAF-0142_Iss2.pdf",
-  coversheet: "/fixtures/CVS-27-FCS-0001_Iss2.pdf",
-  registry: "/fixtures/coversheets-registry.json",
-  templates: "/fixtures/blocs-types.json",
+  acp: "HX90-ACP-27_Iss3.pdf",
+  SSA: "HX90-27-SSA-004_Iss2.pdf",
+  LTR: "HX90-27-LTR-011_Iss2.pdf",
+  coversheet: "HX90-CVS-27-015_Iss1.pdf",
 } as const;
 
-/** Charge un PDF fictif servi par l'application et en extrait le texte. */
-export async function loadDemoPdf(path: string) {
-  const response = await fetch(path);
-  if (!response.ok) {
-    throw new Error(`Exemple fictif introuvable (${path}).`);
-  }
-  return extractPdfText(await response.arrayBuffer(), path.split("/").pop());
+/** Lit un PDF fictif, servi par l'application ou écrit dans la page. */
+export async function demoFile(name: string): Promise<ArrayBuffer> {
+  const inPage = embedded()?.file(name);
+  if (inPage) return inPage;
+  const response = await fetch(`/fixtures/${name}`);
+  if (!response.ok) throw new Error(`Exemple fictif introuvable (${name}).`);
+  return response.arrayBuffer();
 }
 
-/** Charge l'ACP fictif et le convertit en plan exploitable. */
-export async function loadDemoPlan(): Promise<ParsedPlan> {
-  return parsePlan(await loadDemoPdf(DEMO_FILES.acp));
+/** Campagne d'exemple : une coversheet presque finie, une autre commencée. */
+export function demoCampaign(library: TemplateLibrary): Campaign {
+  const keys = (type: string) => knownRequirementsFor(library, type).map(requirementKey);
+  const failures = library.templates.find((template) => template.documentType === "SSA");
+  return {
+    ...EMPTY_CAMPAIGN,
+    name: "Heron FC-Std 7",
+    programme: "Heron HX-90",
+    ata: "27",
+    variables: { standard: "FC-Std 7" },
+    coversheets: [
+      {
+        ...newCoversheet("SSA", "demo-ssa"),
+        ref: "HX90-CVS-27-004",
+        issue: "2",
+        selected: keys("SSA"),
+        enclosed: [{ ref: "HX90-27-SSA-004", issue: "2", title: "System Safety Assessment" }],
+        fills: failures ? { [`${blockKeyOf(failures.requirements)}#0`]: "3.2" } : {},
+      },
+      {
+        ...newCoversheet("LTR", "demo-ltr"),
+        ref: "HX90-CVS-27-011",
+        issue: "2",
+        enclosed: [{ ref: "HX90-27-LTR-011", issue: "2", title: "Laboratory Test Report" }],
+      },
+    ],
+  };
 }
 
 /**
- * Message d'erreur exploitable par un utilisateur non developpeur.
- * Un "undefined is not a function" ne dit rien a personne ; on nomme la cause
- * probable et l'action possible.
+ * Message d'erreur utilisable par quelqu'un qui n'est pas développeur : la
+ * cause probable, puis quoi faire.
  */
 export function describeLoadError(cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : String(cause);
-
   if (/withResolvers|not a function|undefined is not/i.test(raw)) {
-    return `Le lecteur PDF n'a pas pu demarrer sur ce navigateur. Mettez-le a jour si possible, ou ouvrez l'outil depuis un ordinateur. (detail technique : ${raw})`;
+    return `Le lecteur PDF n'a pas pu démarrer sur ce navigateur. Mettez-le à jour, ou ouvrez l'outil depuis un ordinateur. (Détail : ${raw})`;
   }
   if (/introuvable|404|Failed to fetch|NetworkError|Load failed/i.test(raw)) {
-    return `Le fichier n'a pas pu etre recupere. Verifiez la connexion, puis reessayez. (detail technique : ${raw})`;
+    return `Le fichier n'a pas pu être récupéré. Vérifiez la connexion, puis réessayez. (Détail : ${raw})`;
   }
   if (/password|encrypted/i.test(raw)) {
-    return "Ce PDF est protege par mot de passe : l'outil ne peut pas en lire le texte.";
+    return "Ce PDF est protégé par mot de passe : l'outil ne peut pas en lire le texte.";
   }
   if (/Invalid PDF|corrupt|structure/i.test(raw)) {
-    return "Ce fichier n'est pas un PDF lisible, ou il est endommage.";
+    return "Ce fichier n'est pas un PDF lisible, ou il est endommagé.";
   }
-  return `Lecture du document impossible. (detail technique : ${raw})`;
+  return `Lecture impossible. (Détail : ${raw})`;
 }

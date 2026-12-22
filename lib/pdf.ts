@@ -92,8 +92,24 @@ function ensurePromiseWithResolvers() {
 async function loadPdfJs() {
   ensurePromiseWithResolvers();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  pdfjs.GlobalWorkerOptions.workerSrc = embedded()?.workerUrl() ?? "/pdf.worker.min.mjs";
   return pdfjs;
+}
+
+/**
+ * Ressources embarquees par la version en un seul fichier HTML.
+ *
+ * Ouverte par double-clic, une page n'a pas le droit de lire les fichiers
+ * voisins : le worker pdf.js et les documents de demonstration sont donc ecrits
+ * dans la page elle-meme par scripts/build-single.mjs.
+ */
+export interface EmbeddedAssets {
+  workerUrl: () => string;
+  file: (path: string) => ArrayBuffer | undefined;
+}
+
+export function embedded(): EmbeddedAssets | undefined {
+  return (globalThis as { __EMBEDDED_ASSETS__?: EmbeddedAssets }).__EMBEDDED_ASSETS__;
 }
 
 let moduleWorkerProbe: Promise<boolean> | undefined;
@@ -162,7 +178,7 @@ function loadMainThreadWorker(): Promise<void> {
   return mainThreadWorkerLoaded;
 }
 
-type ExecutionPath = "worker dedie" | "thread principal";
+type ExecutionPath = "tâche de fond" | "thread principal";
 
 let executionPath: ExecutionPath | undefined;
 
@@ -175,11 +191,35 @@ export function lastExecutionPath(): ExecutionPath | undefined {
   return executionPath;
 }
 
-/** Extrait le texte page par page d'un PDF, sans quitter le navigateur. */
-export async function extractPdfText(
+/** Document ouvert : son texte, et de quoi en afficher les pages. */
+export interface OpenPdf {
+  text: PdfDocumentText;
+  /** Dessine une page a la largeur voulue, et rend la position de ses lignes. */
+  render: (page: number, canvas: HTMLCanvasElement, width: number) => RenderJob;
+  close: () => void;
+}
+
+export interface PageLine {
+  text: string;
+  /** Position et hauteur, en fraction de la hauteur de page. */
+  top: number;
+  height: number;
+}
+
+export interface RenderJob {
+  done: Promise<PageLine[]>;
+  cancel: () => void;
+}
+
+/** Densite maximale de rendu : au-dela, la memoire d'un telephone sature. */
+const MAX_PIXEL_RATIO = 2;
+
+/** Ouvre un PDF, en releve le texte, et le garde ouvert pour l'afficher. */
+export async function openPdf(
   file: File | ArrayBuffer,
   sourceName = "document.pdf",
-): Promise<PdfDocumentText> {
+  onProgress?: (page: number, total: number) => void,
+): Promise<OpenPdf> {
   const pdfjs = await loadPdfJs();
   // L'enregistrement du module de repli force pdf.js en mode sans worker de
   // maniere definitive : on ne le fait que si le worker ne peut pas demarrer,
@@ -188,22 +228,22 @@ export async function extractPdfText(
     await loadMainThreadWorker();
   }
 
-  const data = file instanceof ArrayBuffer ? file : await file.arrayBuffer();
+  const data = file instanceof ArrayBuffer ? file.slice(0) : await file.arrayBuffer();
   const name = file instanceof ArrayBuffer ? sourceName : file.name;
 
   const task = pdfjs.getDocument({ data: new Uint8Array(data) });
-  const pdf = await task.promise;
-
-  // Le port d'un worker reel est l'instance Worker elle-meme ; en mode sans
-  // worker, pdf.js utilise un port en boucle locale.
-  const taskInternals = task as unknown as { _worker?: { port?: unknown } };
-  executionPath =
-    typeof Worker === "function" && taskInternals._worker?.port instanceof Worker
-      ? "worker dedie"
-      : "thread principal";
-
-  const pages: PdfPage[] = [];
   try {
+    const pdf = await task.promise;
+
+    // Le port d'un worker reel est l'instance Worker elle-meme ; en mode sans
+    // worker, pdf.js utilise un port en boucle locale.
+    const taskInternals = task as unknown as { _worker?: { port?: unknown } };
+    executionPath =
+      typeof Worker === "function" && taskInternals._worker?.port instanceof Worker
+        ? "tâche de fond"
+        : "thread principal";
+
+    const pages: PdfPage[] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
@@ -212,11 +252,73 @@ export async function extractPdfText(
         text: itemsToLines(content.items as TextItem[]).join("\n"),
       });
       page.cleanup();
+      onProgress?.(pageNumber, pdf.numPages);
     }
-    return { sourceName: name, pages, pageCount: pdf.numPages };
-  } finally {
-    await pdf.destroy();
+
+    return {
+      text: { sourceName: name, pages, pageCount: pdf.numPages },
+      close: () => void task.destroy(),
+      render: (pageNumber, canvas, width) => {
+        let cancelled = false;
+        let running: { cancel: () => void } | undefined;
+        const done = (async () => {
+          const page = await pdf.getPage(pageNumber);
+          if (cancelled) return [];
+          const base = page.getViewport({ scale: 1 });
+          const ratio = Math.min(globalThis.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+          const viewport = page.getViewport({ scale: (width / base.width) * ratio });
+          canvas.width = Math.floor(viewport.width);
+          canvas.height = Math.floor(viewport.height);
+          const rendering = page.render({ canvas, viewport });
+          running = rendering;
+          await rendering.promise;
+
+          const [, bottom, , top] = base.viewBox as number[];
+          const content = await page.getTextContent();
+          return linesWithPosition(content.items as TextItem[], top, top - bottom);
+        })();
+        return {
+          done,
+          cancel: () => {
+            cancelled = true;
+            running?.cancel();
+          },
+        };
+      },
+    };
+  } catch (cause) {
+    void task.destroy();
+    throw cause;
   }
+}
+
+function linesWithPosition(items: TextItem[], pageTop: number, pageHeight: number): PageLine[] {
+  const rows = new Map<number, TextItem[]>();
+  for (const item of items) {
+    if (!item.str) continue;
+    const y = item.transform[5];
+    const key = [...rows.keys()].find((k) => Math.abs(k - y) <= LINE_TOLERANCE) ?? y;
+    rows.set(key, [...(rows.get(key) ?? []), item]);
+  }
+  return [...rows].map(([y, row]) => {
+    const size = Math.max(...row.map((item) => Math.abs(item.transform[3]) || 10));
+    return {
+      text: itemsToLines(row).join(" "),
+      top: (pageTop - y - size) / pageHeight,
+      height: (size * 1.35) / pageHeight,
+    };
+  });
+}
+
+/** Extrait le texte d'un PDF sans le garder ouvert. */
+export async function extractPdfText(
+  file: File | ArrayBuffer,
+  sourceName?: string,
+  onProgress?: (page: number, total: number) => void,
+): Promise<PdfDocumentText> {
+  const pdf = await openPdf(file, sourceName, onProgress);
+  pdf.close();
+  return pdf.text;
 }
 
 /**

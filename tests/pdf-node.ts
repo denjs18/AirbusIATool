@@ -13,7 +13,8 @@ import type { PdfDocumentText, PdfPage } from "../lib/types";
 export async function extractPdfTextNode(path: string): Promise<PdfDocumentText> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const data = new Uint8Array(readFileSync(path));
-  const pdf = await pdfjs.getDocument({ data, useSystemFonts: false }).promise;
+  const task = pdfjs.getDocument({ data, useSystemFonts: false });
+  const pdf = await task.promise;
 
   const pages: PdfPage[] = [];
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
@@ -27,6 +28,6 @@ export async function extractPdfTextNode(path: string): Promise<PdfDocumentText>
   }
 
   const pageCount = pdf.numPages;
-  await pdf.destroy();
+  await task.destroy();
   return { sourceName: path.split("/").pop() ?? path, pages, pageCount };
 }

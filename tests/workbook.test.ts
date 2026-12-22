@@ -1,161 +1,104 @@
+import readXlsxFile from "read-excel-file/node";
 import { describe, expect, it } from "vitest";
-import { parseWorkbookRows } from "../lib/workbook";
+import { demoLibrary, DEMO_SHEETS } from "../lib/demo-library";
+import { parseBlockRows, readSheets } from "../lib/workbook";
+import { libraryWorkbook, templateWorkbook } from "../lib/workbook-export";
 
-const HEADERS = [
-  "Famille de coversheet",
-  "Exigences",
-  "Moyens de conformite",
-  "Redaction",
-  "Coversheet source",
-];
+const HEADER = ["Document de certification", "Exigences", "Moyens de conformité", "Rédaction"];
+const reread = async (bytes: Uint8Array) => readSheets(await readXlsxFile(Buffer.from(bytes)));
 
-const row = (
-  famille: string,
-  exigences: string,
-  moc = "",
-  redaction = "",
-  source = "",
-) => [famille, exigences, moc, redaction, source];
-
-describe("parseWorkbookRows", () => {
-  it("lit une ligne complete", () => {
-    const { library, issues, rowsRead } = parseWorkbookRows([
-      HEADERS,
-      row("SYDMP", "CS 25.0671(a) amdt. 23 ; JAR 25.1301(a) ch. 11", "0", "Voir §x.x.", "CVS-1"),
+describe("lecture des blocs types", () => {
+  it("lit les colonnes dans n'importe quel ordre, sans tenir compte des accents", () => {
+    const { library, issues } = parseBlockRows([
+      ["REDACTION", "Exigences", "Document"],
+      ["See §x.x.", "CS 25.671(a) Amdt 27", "ssa"],
     ]);
-
     expect(issues).toEqual([]);
-    expect(rowsRead).toBe(1);
+    expect(library.templates[0].text).toBe("See §x.x.");
+  });
+
+  it("signale chaque ligne écartée avec son numéro Excel", () => {
+    const { library, issues, rowsRead } = parseBlockRows([
+      HEADER,
+      ["", "CS 25.671(a)", "", "x"],
+      [null, null, null, null],
+      ["SSA", "to be defined", "", "x"],
+      ["SSA", "CS 25.671(a)", "3", "x"],
+    ]);
+    expect(rowsRead).toBe(3);
     expect(library.templates).toHaveLength(1);
-    expect(library.templates[0]).toMatchObject({
-      documentType: "SYDMP",
-      requirements: [
-        expect.objectContaining({ id: "CS 25.671(a)" }),
-        expect.objectContaining({ id: "JAR 25.1301(a)" }),
-      ],
-      text: "Voir §x.x.",
-      mocIds: ["0"],
-      source: "CVS-1",
-    });
-  });
-
-  it("accepte les separateurs usuels entre exigences", () => {
-    for (const cell of [
-      "CS 25.671(a) ; JAR 25.1301(a)",
-      "CS 25.671(a), JAR 25.1301(a)",
-      "CS 25.671(a)\nJAR 25.1301(a)",
-    ]) {
-      const { library } = parseWorkbookRows([HEADERS, row("SSA", cell, "", "texte")]);
-      expect(library.templates[0].requirements.map((r) => r.id)).toEqual([
-        "CS 25.671(a)",
-        "JAR 25.1301(a)",
-      ]);
-    }
-  });
-
-  it("ne depend pas de l'ordre des colonnes", () => {
-    const { library } = parseWorkbookRows([
-      ["Redaction", "Exigences", "Famille"],
-      ["Voir §x.x.", "CS 25.672", "SSA"],
+    expect(issues.map((i) => [i.row, i.rejected])).toEqual([
+      [2, true],
+      [4, true],
     ]);
-    expect(library.templates[0]).toMatchObject({
-      documentType: "SSA",
-      requirements: [expect.objectContaining({ id: "CS 25.672" })],
-      text: "Voir §x.x.",
-    });
   });
 
-  it("tolere les accents et la casse des en-tetes", () => {
-    const { library } = parseWorkbookRows([
-      ["FAMILLE DE COVERSHEET", "Exigences", "Rédaction"],
-      ["vvs", "CS 25.143", "Voir §x.x."],
+  it("ne confond pas deux appendices, mais signale un vrai doublon", () => {
+    const row = (appendix: number, text: string) => [
+      "SSA",
+      `CS 25.1309(b) as interpreted by CRI ZZ-101 Appendix ${appendix}`,
+      "3",
+      text,
+    ];
+    const { library, issues } = parseBlockRows([HEADER, row(1, "a"), row(2, "b"), row(2, "c")]);
+    expect(library.templates.map((t) => t.text)).toEqual(["a", "c"]);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain("ligne 3");
+  });
+
+  it("garde l'intitulé quand il dit plus que les références", () => {
+    const { library } = parseBlockRows([
+      HEADER,
+      ["SSA", "CS 25.1309(b) as interpreted by CRI ZZ-101 Appendix 2", "3", "x"],
+      ["SSA", "CS 25.671(a), CS 25.1301(a)", "3", "x"],
     ]);
-    expect(library.templates).toHaveLength(1);
-  });
-
-  it("saute les lignes vides sans les compter", () => {
-    const { rowsRead, issues } = parseWorkbookRows([
-      HEADERS,
-      row("SSA", "CS 25.672", "", "texte"),
-      ["", "", "", "", ""],
-      [],
+    expect(library.templates.map((t) => t.citation)).toEqual([
+      "CS 25.1309(b) as interpreted by CRI ZZ-101 Appendix 2",
+      undefined,
     ]);
-    expect(rowsRead).toBe(1);
-    expect(issues).toEqual([]);
   });
 
-  it("signale un document de certification absent avec son numero de ligne", () => {
-    const { issues, library } = parseWorkbookRows([
-      HEADERS,
-      row("", "CS 25.672", "", "texte"),
-    ]);
-    expect(library.templates).toHaveLength(0);
-    expect(issues[0].row).toBe(2);
-    expect(issues[0].message).toContain("Document de certification");
+  it("refuse clairement une feuille sans en-têtes", () => {
+    const { issues } = readSheets([{ sheet: "Feuil1", data: [["a", "b"]] }]);
+    expect(issues[0]).toMatchObject({ rejected: true, row: 0 });
   });
 
-  it("signale une exigence non reconnue plutot que de l'ignorer", () => {
-    const { issues, library } = parseWorkbookRows([
-      HEADERS,
-      row("SSA", "voir le chapitre securite", "", "texte"),
-    ]);
-    expect(library.templates).toHaveLength(0);
-    expect(issues[0].message).toContain("Aucune exigence reconnue");
-    expect(issues[0].message).toContain("voir le chapitre securite");
+  it("retrouve les blocs dans un onglet renommé, sans lire les exemples", () => {
+    const data = [HEADER, ["SSA", "CS 25.671(a)", "3", "x"]];
+    expect(readSheets([{ sheet: "Mes textes", data }]).library.templates).toHaveLength(1);
+    expect(readSheets([{ sheet: "Exemples (non lus)", data }]).library.templates).toHaveLength(0);
+  });
+});
+
+describe("feuilles Documents et Plan ACP", () => {
+  const { library, issues } = readSheets(DEMO_SHEETS);
+
+  it("lit les fiches des documents et le tableau de l'ACP", () => {
+    expect(library.profiles?.find((p) => p.documentType === "SSA")?.name).toBe(
+      "System Safety Assessment",
+    );
+    // Une cellule « SDD, LTR » vaut deux lignes.
+    expect(library.plan?.filter((l) => l.requirement.id === "CS 25.1301(a)")).toHaveLength(2);
+    expect(issues.every((i) => !i.rejected)).toBe(true);
+  });
+});
+
+describe("écriture du classeur", () => {
+  it("produit un fichier Excel que l'outil relit à l'identique", async () => {
+    const { library } = await reread(libraryWorkbook(demoLibrary()));
+    expect(library).toEqual(demoLibrary());
   });
 
-  it("retient le regroupement mais signale une redaction vide", () => {
-    const { issues, library } = parseWorkbookRows([
-      HEADERS,
-      row("SSA", "CS 25.672", "3", ""),
-    ]);
-    expect(library.templates).toHaveLength(1);
-    expect(library.templates[0].text).toBeUndefined();
-    expect(issues[0].message).toContain("Redaction vide");
+  it("garde les signes spéciaux et n'écrit jamais de formule", async () => {
+    const text = '=HYPERLINK("x") <b> & "§x.x[1]"\nline 2';
+    const source = parseBlockRows([HEADER, ["SSA", "CS 25.671(a)", "3", text]]).library;
+    const { library } = await reread(libraryWorkbook(source));
+    expect(library.templates[0].text).toBe(text);
   });
 
-  it("signale un doublon de combinaison au lieu de l'ecraser en silence", () => {
-    const { issues, library } = parseWorkbookRows([
-      HEADERS,
-      row("SSA", "CS 25.672", "", "premier"),
-      row("ssa", "CS 25.672", "", "second"),
-    ]);
-    expect(library.templates).toHaveLength(1);
-    expect(library.templates[0].text).toBe("second");
-    expect(issues[0].message).toContain("ligne 2");
-  });
-
-  it("distingue une exigence seule de la meme accompagnee", () => {
-    const { library } = parseWorkbookRows([
-      HEADERS,
-      row("SYDMP", "CS 25.671(a)", "", "seule"),
-      row("SYDMP", "CS 25.671(a) ; JAR 25.1301(a)", "", "accompagnee"),
-    ]);
-    expect(library.templates).toHaveLength(2);
-  });
-
-  it("lit les moyens de conformite sous leurs differentes formes", () => {
-    const moc = (cell: string) =>
-      parseWorkbookRows([HEADERS, row("SSA", "CS 25.672", cell, "t")]).library.templates[0].mocIds;
-    expect(moc("0")).toEqual(["0"]);
-    expect(moc("4, 6")).toEqual(["4", "6"]);
-    expect(moc("MoC 3")).toEqual(["3"]);
-    expect(moc("S")).toEqual(["S"]);
-    expect(moc("")).toBeUndefined();
-  });
-
-  it("preserve les sauts de ligne de la redaction", () => {
-    const texte = "Premiere ligne §x.x.\n\nSeconde ligne §x.x.";
-    const { library } = parseWorkbookRows([HEADERS, row("SSA", "CS 25.672", "", texte)]);
-    expect(library.templates[0].text).toBe(texte);
-  });
-
-  it("refuse un classeur sans en-tetes exploitables", () => {
-    const { library, issues } = parseWorkbookRows([
-      ["Colonne A", "Colonne B"],
-      ["x", "y"],
-    ]);
+  it("donne un modèle vierge dont les exemples ne sont pas lus", async () => {
+    const { library, rowsRead } = await reread(templateWorkbook(demoLibrary()));
     expect(library.templates).toEqual([]);
-    expect(issues[0].message).toContain("En-tetes introuvables");
+    expect(rowsRead).toBe(0);
   });
 });

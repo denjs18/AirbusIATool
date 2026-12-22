@@ -1,208 +1,145 @@
 /**
- * Preparation d'une coversheet de document de certification.
+ * Document produit : la coversheet, indépendante de son format de fichier.
  *
- * Une coversheet accompagne un document de certification et rassemble toutes
- * les exigences que ce document traite. Chaque bloc du Compliance Statement
- * cite une ou plusieurs exigences, puis explique comment le document joint y
- * repond, en renvoyant a ses chapitres.
- *
- * Ce que l'outil sait faire : monter la structure, formater les references,
- * reprendre les regroupements des coversheets precedentes, rappeler les MoC.
- *
- * Ce que l'outil ne sait pas et n'invente pas : ou pointer dans le document
- * joint. Les paragraphes cites relevent de la lecture du document par
- * l'ingenieur, et restent donc a completer.
+ * La coversheet est un livrable en anglais. Rien de ce que l'outil dit au
+ * rédacteur (points ouverts, indications) n'y figure ; seuls les trous encore
+ * ouverts restent visibles, avec une mention DRAFT.
  */
-import { describeMoc } from "./moc";
-import { countPlaceholders } from "./placeholders";
-import type {
-  Coversheet,
-  DocumentHeader,
-  EnclosedDocument,
-  MocId,
-  RequirementGroup,
-  RequirementRef,
-} from "./types";
+import {
+  mocIdsOfDraft,
+  variableValues,
+  type Campaign,
+  type CoversheetDraft,
+  type OpenIssue,
+  type Section,
+} from "./campaign";
+import { profileFor, type TemplateLibrary } from "./templates";
 
-/**
- * Marqueur des zones a completer.
- *
- * En francais dans un document redige en anglais : il doit sauter aux yeux
- * pour qu'une trame ne parte jamais en revue avec ses trous.
- */
-export const TO_BE_COMPLETED = "[A COMPLETER]";
+/** Marqueur d'une information manquante, surligné dans le document Word. */
+export const TO_BE_COMPLETED = "[TO BE COMPLETED]";
 
-export interface CoversheetOptions {
-  /** Famille du document, ex. "SSA", "SyDAS", "VVS". */
-  documentType: string;
-  /** Document(s) joint(s). Un seul dans la plupart des cas. */
-  enclosed: EnclosedDocument[];
-  /** Moyens de conformite du document. */
-  mocIds: MocId[];
-  programme?: string;
-  ataChapter?: string;
-  /** Reference propre de la coversheet. */
-  ref?: string;
-  issue?: string;
-  /** Date d'emission. Injectable pour rendre les tests stables. */
-  date?: string;
-  author?: string;
+export interface CoversheetBlock {
+  heading: string;
+  /** Moyens de conformité du bloc, seulement s'ils diffèrent du document. */
+  moc?: string;
+  text: string;
 }
 
-/** Assemble la coversheet a partir des blocs deja constitues. */
+export interface CoversheetDocument {
+  title: string;
+  fields: { label: string; value: string }[];
+  enclosed: { rank: number; ref: string; issue: string; title: string }[];
+  introduction: string;
+  blocks: CoversheetBlock[];
+  conclusion: string;
+  /** Nombre de trous ouverts : au-delà de zéro, le document est un brouillon. */
+  openItems: number;
+}
+
+const orMissing = (value: string) => value.trim() || TO_BE_COMPLETED;
+
 export function buildCoversheet(
-  groups: RequirementGroup[],
-  options: CoversheetOptions,
-): Coversheet {
-  const header: DocumentHeader = {
-    documentRef: options.ref ?? TO_BE_COMPLETED,
-    title: `Compliance coversheet - ${options.documentType}`,
-    issue: options.issue ?? "1",
-    date: options.date ?? new Date().toISOString().slice(0, 10),
-    ataChapter: options.ataChapter,
-    programme: options.programme,
-    moc: options.mocIds.map((id) => `MoC ${id}`).join(", "),
-    author: options.author,
-  };
+  campaign: Campaign,
+  library: TemplateLibrary,
+  draft: CoversheetDraft,
+  sections: Section[],
+  issues: OpenIssue[],
+  today = new Date().toISOString().slice(0, 10),
+): CoversheetDocument {
+  const profile = profileFor(library, draft.documentType);
+  const moc = mocIdsOfDraft(library, draft).join(", ");
+  const optional = [
+    { label: "Programme", value: campaign.programme.trim() },
+    { label: "ATA", value: campaign.ata.trim() },
+    { label: "Prepared by", value: campaign.author.trim() },
+  ].filter(({ value }) => value);
+
+  // Une variable automatique sans valeur ("{ref}") se lit comme un trou.
+  const values = variableValues(campaign, library, draft);
+  const resolved = (text: string) =>
+    text.replace(/\{(ref|issue|title|moc|programme)\}/gi, (marker, name: string) =>
+      values[name.toLowerCase()] ? marker : TO_BE_COMPLETED,
+    );
 
   return {
-    documentType: options.documentType,
-    enclosed: options.enclosed,
-    mocIds: options.mocIds,
-    // Les MoC d'un bloc valent ceux du document tant que le redacteur n'en
-    // decide pas autrement : certaines coversheets les precisent bloc par bloc.
-    groups: groups.map((group) => ({
-      ...group,
-      mocIds: group.mocIds.length ? group.mocIds : options.mocIds,
+    title: `Compliance coversheet – ${profile?.name ?? draft.documentType}`,
+    fields: [
+      { label: "Coversheet reference", value: orMissing(draft.ref) },
+      { label: "Issue", value: draft.issue.trim() || "1" },
+      { label: "Date", value: draft.date.trim() || today },
+      { label: "Means of compliance", value: orMissing(moc) },
+      ...optional,
+    ],
+    enclosed: draft.enclosed.map((document, index) => ({
+      rank: index + 1,
+      ref: orMissing(document.ref),
+      issue: orMissing(document.issue),
+      title: orMissing(document.title || (index === 0 ? (profile?.name ?? "") : "")),
     })),
-    header,
+    introduction: resolved(sections.find((s) => s.kind === "introduction")?.text ?? ""),
+    blocks: sections
+      .filter((section) => section.kind === "block")
+      .map((section) => {
+        const own = section.mocIds.join(", ");
+        return {
+          heading: section.heading,
+          moc: own && own !== moc ? own : undefined,
+          text: resolved(section.text).trim() || TO_BE_COMPLETED,
+        };
+      }),
+    conclusion: resolved(sections.find((s) => s.kind === "conclusion")?.text ?? ""),
+    openItems: issues.filter((issue) => issue.blocking).length,
   };
 }
 
-/** Reference d'exigence telle qu'elle est citee dans une coversheet. */
-export function formatRequirementCitation(requirement: RequirementRef): string {
-  const appendices = requirement.appendices?.length
-    ? ` Appendix ${requirement.appendices.join(" & ")}`
-    : "";
-  const qualifier = requirement.qualifier ? ` ${requirement.qualifier}` : "";
-  return `${requirement.id}${qualifier}${appendices}`;
+/** Ce qui, dans un texte produit, est encore un trou. */
+export const GAP_PATTERN = String.raw`§\s*x(?:\.x)*|\bx(?:\.x)+\b|\{[^{}\n]{1,42}\}|\[TO BE COMPLETED\]`;
+
+/** Découpe un texte en morceaux, en isolant les trous. */
+export function splitGaps(text: string): { text: string; gap: boolean }[] {
+  return text
+    .split(new RegExp(`(${GAP_PATTERN})`, "gi"))
+    .map((piece, index) => ({ text: piece, gap: index % 2 === 1 }))
+    .filter((piece) => piece.text);
 }
 
-/** Ligne d'exigences d'un bloc, telle qu'elle apparait apres la puce. */
-export function formatGroupHeading(group: RequirementGroup): string {
-  return group.requirements.map(formatRequirementCitation).join(", ");
+/** Mention de brouillon, absente d'un document complet. */
+export function draftNotice(document: CoversheetDocument): string | undefined {
+  if (!document.openItems) return undefined;
+  return `DRAFT – ${document.openItems} open item${document.openItems > 1 ? "s" : ""}`;
 }
 
-const HEADER_ROWS: [keyof DocumentHeader, string][] = [
-  ["documentRef", "Coversheet reference"],
-  ["issue", "Issue"],
-  ["date", "Date"],
-  ["programme", "Programme"],
-  ["ataChapter", "ATA"],
-  ["moc", "Means of compliance"],
-  ["author", "Prepared by"],
-];
-
-/**
- * Rendu Markdown de la coversheet, calque sur la structure des coversheets
- * existantes : en-tete, Compliance Statement, puis un bloc par groupe.
- */
-export function renderCoversheetMarkdown(coversheet: Coversheet): string {
-  const lines: string[] = [];
-  const { header, enclosed, groups, mocIds, documentType } = coversheet;
-
-  lines.push(`# Compliance coversheet - ${documentType}`, "");
-
-  lines.push("| Field | Value |", "| --- | --- |");
-  for (const [key, label] of HEADER_ROWS) {
-    lines.push(`| ${label} | ${header[key] ?? TO_BE_COMPLETED} |`);
-  }
-  lines.push("");
-
-  lines.push("## Enclosed document(s)", "");
-  lines.push("| Reference | Issue | Title |", "| --- | --- | --- |");
-  for (const document of enclosed) {
-    lines.push(
-      `| ${document.ref} | ${document.issue ?? TO_BE_COMPLETED} | ${document.title ?? TO_BE_COMPLETED} |`,
-    );
-  }
-  lines.push("");
-
-  lines.push("## Compliance Statement", "");
-  lines.push(
-    `The enclosed document provides ${TO_BE_COMPLETED} (objet du document joint).`,
+export function renderMarkdown(document: CoversheetDocument): string {
+  const cell = (value: string) => value.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const notice = draftNotice(document);
+  const lines = [
+    `# ${document.title}`,
     "",
-  );
-  // Sans moyen de conformite renseigne, la phrase doit reclamer l'information
-  // plutot que se refermer sur un blanc que la relecture ne verrait pas.
-  const mocPhrase = mocIds.length
-    ? mocIds.map((id) => `Mean of Compliance n°${id}`).join(", ")
-    : TO_BE_COMPLETED;
-  lines.push(
-    `This document is used as ${mocPhrase} for compliance demonstration with the ` +
-      "following certification requirements:",
+    ...(notice ? [`**${notice}**`, ""] : []),
+    "| Field | Value |",
+    "| --- | --- |",
+    ...document.fields.map(({ label, value }) => `| ${label} | ${cell(value)} |`),
     "",
-  );
-
-  groups.forEach((group, index) => {
-    lines.push(`### ${index + 1}. ${formatGroupHeading(group)}`, "");
-    if (group.mocIds.length && group.mocIds.join() !== mocIds.join()) {
-      lines.push(`- ${group.mocIds.map((id) => `MoC ${id}`).join(", ")}`, "");
-    }
-    if (group.justification) {
-      // Redaction memorisee, restituee telle quelle. Les reperes de paragraphe
-      // qu'elle contient restent a completer : ils dependent de l'edition en
-      // cours du document joint.
-      lines.push(group.justification.trim(), "");
-    } else {
-      lines.push(
-        `${TO_BE_COMPLETED} : aucun bloc type memorise pour ` +
-          (group.requirements.length > 1 ? "ces exigences." : "cette exigence."),
-        "",
-      );
-    }
-  });
-
-  lines.push("---", "");
-  lines.push("## Reste a completer", "");
-  lines.push("- Objet du document joint.");
-  if (!mocIds.length) lines.push("- Moyens de conformite du document.");
-  for (const document of enclosed) {
-    if (!document.issue) lines.push(`- Issue du document ${document.ref}.`);
-    if (!document.title) lines.push(`- Titre du document ${document.ref}.`);
-  }
-
-  const placeholders = countPlaceholders(
-    groups.map((group) => group.justification ?? "").join(" "),
-  );
-  if (placeholders) {
-    lines.push(`- ${placeholders} repere${placeholders > 1 ? "s" : ""} de paragraphe a pointer.`);
-  }
-
-  const blank = groups.filter((group) => !group.justification).length;
-  if (blank) {
-    lines.push(
-      `- ${blank} justification${blank > 1 ? "s" : ""} a rediger, sans bloc type memorise.`,
-    );
-  }
-
-  lines.push("");
-  lines.push(
-    "> Les paragraphes cites ne sont pas deduits : ils dependent du contenu du " +
-      "document joint et relevent de sa lecture par l'ingenieur.",
-  );
-
-  return lines.join("\n");
-}
-
-/** Nombre de reperes de paragraphe restant a pointer dans une coversheet. */
-export function remainingPlaceholders(coversheet: Coversheet): number {
-  return countPlaceholders(
-    coversheet.groups.map((group) => group.justification ?? "").join(" "),
-  );
-}
-
-/** Rappel des moyens de conformite retenus, pour l'interface. */
-export function describeMocList(mocIds: MocId[]): string {
-  return mocIds.map(describeMoc).join(" · ");
+    `## Enclosed document${document.enclosed.length > 1 ? "s" : ""}`,
+    "",
+    "| Ref. | Reference | Issue | Title |",
+    "| --- | --- | --- | --- |",
+    ...document.enclosed.map(
+      (d) => `| [${d.rank}] | ${cell(d.ref)} | ${cell(d.issue)} | ${cell(d.title)} |`,
+    ),
+    "",
+    "## Compliance Statement",
+    "",
+    document.introduction,
+    "",
+    ...document.blocks.flatMap((block) => [
+      `### ${block.heading}`,
+      "",
+      ...(block.moc ? [`MoC ${block.moc}`, ""] : []),
+      block.text,
+      "",
+    ]),
+    ...(document.conclusion ? [document.conclusion, ""] : []),
+  ];
+  return `${lines.join("\n").trim()}\n`;
 }

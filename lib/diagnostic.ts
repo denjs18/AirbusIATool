@@ -7,6 +7,8 @@
  *  - execution de la chaine de lecture PDF etape par etape, de facon a savoir
  *    laquelle echoue et avec quelle pile d'appel.
  */
+import { demoFile } from "./demo";
+import { embedded } from "./pdf";
 
 export interface FeatureProbe {
   name: string;
@@ -107,18 +109,17 @@ async function runPdfJsChain(record: Recorder, path: string): Promise<void> {
   let doc: Awaited<ReturnType<typeof import("pdfjs-dist").getDocument>["promise"]> | undefined;
 
   if (
-    !(await record("3. Telechargement du PDF", async () => {
-      const response = await fetch(path);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      buffer = await response.arrayBuffer();
-      return `${Math.round(buffer.byteLength / 1024)} Ko recus`;
+    !(await record("3. Lecture du fichier d'exemple", async () => {
+      buffer = (await demoFile(path)).slice(0);
+      return `${Math.round(buffer.byteLength / 1024)} Ko reçus`;
     }))
   ) {
     return;
   }
 
   if (
-    !(await record("4. Telechargement du worker", async () => {
+    !(await record("4. Chargement du lecteur en tâche de fond", async () => {
+      if (embedded()) return "inclus dans la page";
       const response = await fetch("/pdf.worker.min.mjs");
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const type = response.headers.get("content-type") ?? "inconnu";
@@ -132,7 +133,7 @@ async function runPdfJsChain(record: Recorder, path: string): Promise<void> {
   if (
     !(await record("5. Chargement du module pdf.js", async () => {
       pdfjs = (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as typeof import("pdfjs-dist");
-      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      pdfjs.GlobalWorkerOptions.workerSrc = embedded()?.workerUrl() ?? "/pdf.worker.min.mjs";
       return `version ${(pdfjs as unknown as { version?: string }).version ?? "inconnue"}`;
     }))
   ) {
@@ -165,18 +166,27 @@ async function runPdfJsChain(record: Recorder, path: string): Promise<void> {
 async function runApplicationChain(record: Recorder, path: string): Promise<void> {
   await record("1. Lecture d'un PDF par l'application", async () => {
     const { extractPdfText, lastExecutionPath } = await import("./pdf");
-    const response = await fetch(path);
-    const extracted = await extractPdfText(await response.arrayBuffer(), "diagnostic.pdf");
+    const extracted = await extractPdfText(await demoFile(path), "diagnostic.pdf");
     return `${extracted.pageCount} pages, via ${lastExecutionPath() ?? "chemin inconnu"}`;
   });
 
-  await record("2. Analyse du plan (code applicatif)", async () => {
+  await record("2. Affichage d'une page", async () => {
+    const { openPdf } = await import("./pdf");
+    const pdf = await openPdf(await demoFile(path), "diagnostic.pdf");
+    try {
+      const lines = await pdf.render(1, document.createElement("canvas"), 300).done;
+      return `${lines.length} lignes dessinées`;
+    } finally {
+      pdf.close();
+    }
+  });
+
+  await record("2 bis. Analyse du plan (code applicatif)", async () => {
     const [{ extractPdfText }, { parsePlan }] = await Promise.all([
       import("./pdf"),
       import("./parse-acp"),
     ]);
-    const response = await fetch(path);
-    const plan = parsePlan(await extractPdfText(await response.arrayBuffer(), "diagnostic.pdf"));
+    const plan = parsePlan(await extractPdfText(await demoFile(path), "diagnostic.pdf"));
     return `${plan.requirements.length} exigences extraites`;
   });
 }
@@ -216,12 +226,12 @@ export function formatReport(features: FeatureProbe[], steps: StepResult[]): str
     lines.push(`  ${feature.available ? "OUI" : "NON"}  ${feature.name} (Safari ${feature.since}+)`);
   }
 
-  lines.push("", "CHAINE DE LECTURE PDF");
+  lines.push("", "CHAÎNE DE LECTURE PDF");
   if (!steps.length) {
-    lines.push("  (test non lance)");
+    lines.push("  (test non lancé)");
   }
   for (const step of steps) {
-    lines.push(`  ${step.ok ? "OK  " : "ECHEC"} ${step.step} : ${step.detail}`);
+    lines.push(`  ${step.ok ? "OK   " : "ÉCHEC"} ${step.step} : ${step.detail}`);
     if (step.errorName) lines.push(`        type : ${step.errorName}`);
     if (step.errorStack) {
       for (const line of step.errorStack.split("\n")) lines.push(`        ${line.trim()}`);

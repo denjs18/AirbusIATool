@@ -10,11 +10,16 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  carryHints,
   countPlaceholders,
+  documentRankForSlot,
   fillPlaceholders,
+  fillVariables,
   normalizeChapter,
   placeholderHints,
+  remapFills,
   splitPlaceholders,
+  variablesOf,
 } from "../lib/placeholders";
 
 describe("countPlaceholders", () => {
@@ -127,21 +132,61 @@ describe("fillPlaceholders", () => {
  * phrase part sans fin dans la coversheet livree.
  */
 describe("repere en fin de phrase", () => {
-  const TEXTE = "Probabilities are demonstrated in §x.x. In addition, see §x.x[4.2].";
+  const TEXTE = "Rates are listed in §x.x. In addition, see §x.x[4.2].";
 
   it("ne mange pas le point qui termine la phrase", () => {
     expect(splitPlaceholders(TEXTE)[1]).toMatchObject({ marker: "§x.x" });
-    expect(fillPlaceholders(TEXTE, { 0: "4.4" })).toContain("demonstrated in §4.4. In addition");
+    expect(fillPlaceholders(TEXTE, { 0: "4.4" })).toContain("listed in §4.4. In addition");
   });
 
   it("laisse la phrase intacte quand rien n'est saisi", () => {
     expect(fillPlaceholders(TEXTE, {})).toBe(
-      "Probabilities are demonstrated in §x.x. In addition, see §x.x.",
+      "Rates are listed in §x.x. In addition, see §x.x.",
     );
   });
 
   it("compte bien deux reperes", () => {
     expect(countPlaceholders(TEXTE)).toBe(2);
     expect(placeholderHints(TEXTE)).toEqual([undefined, "4.2"]);
+  });
+});
+
+describe("formes de chapitres", () => {
+  it("lit un repere ecrit apres « chapter », sans signe paragraphe", () => {
+    const text = "Chapter x.x[3] & x.x[4] of the note.";
+    expect(placeholderHints(text)).toEqual(["3", "4"]);
+    expect(fillPlaceholders(text, { 0: "5", 1: "6" })).toBe("Chapter 5 & 6 of the note.");
+  });
+
+  it("accepte plusieurs chapitres et un appendice dans un meme repere", () => {
+    expect(fillPlaceholders("see §x.x.", { 0: "3.1, 3.2" })).toBe("see §3.1, §3.2.");
+    expect(fillPlaceholders("see §x.x.", { 0: "Appendix B" })).toBe("see Appendix B.");
+  });
+});
+
+describe("edition suivante", () => {
+  it("transforme le chapitre pointe en indication, et garde l'ancienne sinon", () => {
+    expect(carryHints("a §x.x[1] b §x.x[2]", { 0: "7.1" })).toBe("a §x.x[7.1] b §x.x[2]");
+  });
+
+  it("conserve les chapitres pointes quand le texte autour change", () => {
+    expect(remapFills("a §x.x b §x.x", "a §x.x revu b §x.x", { 0: "1", 1: "2" })).toEqual({
+      0: "1",
+      1: "2",
+    });
+  });
+});
+
+describe("variables et documents joints", () => {
+  it("remplace une valeur commune et laisse visible celle qui manque", () => {
+    const text = "{Standard} on {unit}";
+    expect(variablesOf(text)).toEqual(["standard", "unit"]);
+    expect(fillVariables(text, { standard: "FC-Std 7" })).toBe("FC-Std 7 on {unit}");
+  });
+
+  it("rattache un repere au document cite juste avant", () => {
+    const text = "report ref. [1] §x.x, note ref. [2] §x.x";
+    expect(documentRankForSlot(text, 0)).toBe(1);
+    expect(documentRankForSlot(text, 1)).toBe(2);
   });
 });

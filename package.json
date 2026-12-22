@@ -1,37 +1,40 @@
 {
   "name": "airbus-ia-tool",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "POC outillage certification ATA27 - assistance a la redaction, donnees fictives uniquement",
+  "description": "Aide à la rédaction des coversheets de certification. Données fictives uniquement dans ce dépôt.",
   "scripts": {
+    "predev": "node scripts/copy-pdf-worker.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/copy-pdf-worker.mjs",
     "build": "next build",
     "start": "next start",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "fixtures": "node scripts/make-fixtures.mjs && node scripts/make-template-workbook.mjs",
-    "postinstall": "node scripts/copy-pdf-worker.mjs",
+    "prebuild:static": "node scripts/copy-pdf-worker.mjs",
     "build:static": "STATIC_EXPORT=1 next build",
-    "serve:static": "npx --yes serve out -l 3210",
-    "modele": "node scripts/make-template-workbook.mjs"
+    "build:single": "node scripts/build-single.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:data": "node scripts/check-data.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "check": "npm run typecheck && npm test && npm run check:data",
+    "fixtures": "node scripts/make-fixtures.mjs",
+    "postinstall": "node scripts/copy-pdf-worker.mjs"
   },
   "dependencies": {
-    "next": "16.3.1",
-    "pdfjs-dist": "^5.4.149",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "read-excel-file": "^9.3.10"
+    "next": "^16.5.3",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "read-excel-file": "^9.3.32"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.1.14",
-    "@types/node": "^22.18.1",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "exceljs": "^4.4.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
     "pdf-lib": "^1.17.1",
-    "tailwindcss": "^4.1.14",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   },
   "browserslist": [
     "chrome >= 90",

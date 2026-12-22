@@ -15,3 +15,21 @@ yarn-error.log*
 
 # Captures produites par scripts/smoke.mjs
 screenshots/
+
+# Copié depuis pdfjs-dist à chaque installation et à chaque construction :
+# gardé dans le dépôt, il finissait par ne plus correspondre à la bibliothèque.
+public/pdf.worker.min.mjs
+
+# Version autonome produite par « npm run build:single »
+dist/
+
+# Documents de travail : le dépôt est public, aucun document réel n'y entre.
+*.xlsx
+*.xls
+*.docx
+*.doc
+*.pdf
+!public/fixtures/*.pdf
+
+# Termes internes cherchés par scripts/check-data.mjs. Jamais publié.
+.data-denylist

@@ -1,54 +1,88 @@
 /**
- * Lecture du classeur Excel de blocs types.
+ * Lecture du classeur Excel de l'équipe.
  *
- * Le classeur est rempli a la main par les equipes et recharge a chaque
- * ouverture. Il est donc lu avec indulgence sur la forme (ordre des colonnes,
- * accents, casse, separateurs) et avec rigueur sur le fond : chaque ligne
- * rejetee est signalee avec son numero et sa raison, plutot qu'ignoree en
- * silence. Un fichier a moitie lu sans que personne ne le sache serait pire
- * qu'un fichier refuse.
+ * Le classeur est rempli à la main et rechargé d'une campagne à l'autre. Il est
+ * lu avec indulgence sur la forme (ordre des colonnes, accents, casse) et avec
+ * rigueur sur le fond : chaque ligne écartée est signalée avec son numéro et sa
+ * raison. Un fichier à moitié lu sans que personne ne le sache serait pire
+ * qu'un fichier refusé.
  *
- * Une ligne du classeur = une exigence ou un groupe d'exigences, pour un seul
- * document de certification. Une exigence qui sert a la fois a la SSA et au
- * SyDMP occupe donc deux lignes : ce sont deux justifications differentes.
- *
- * La lecture se fait dans le navigateur : le classeur ne quitte pas le poste.
+ * Trois feuilles :
+ *  - « Blocs types » (indispensable) : une ligne = une exigence, ou un groupe
+ *    d'exigences traité ensemble, pour UN document de certification ;
+ *  - « Documents » (facultative) : nom complet, MoC, phrases d'ouverture et de
+ *    clôture de chaque document ;
+ *  - « Plan ACP » (facultative) : le tableau de l'ACP qui relie chaque exigence
+ *    au document qui y répond.
  */
-import { extractMocIds, parseRequirementList } from "./requirements";
-import { mergeTemplates, EMPTY_LIBRARY, type BlockTemplate, type TemplateLibrary } from "./templates";
+import { parseMocInput } from "./moc";
+import { parseRequirementList, saysMoreThanReferences } from "./requirements";
+import {
+  EMPTY_LIBRARY,
+  mergeTemplates,
+  normalizeDocumentType,
+  templateKey,
+  type BlockTemplate,
+  type DocumentProfile,
+  type PlanLine,
+  type TemplateLibrary,
+} from "./templates";
 
-/** Feuille lue par l'application ; le nom fait partie du contrat du modele. */
-export const DATA_SHEET = "Blocs types";
+export const BLOCKS_SHEET = "Blocs types";
+export const DOCUMENTS_SHEET = "Documents";
+export const PLAN_SHEET = "Plan ACP";
 
-/** Colonnes attendues, reconnues a l'accent et a la casse pres. */
-const COLUMN_ALIASES = {
-  documentType: [
-    "document de certification",
-    "document",
-    "famille de coversheet",
-    "famille",
-    "coversheet",
-    "type de document",
-  ],
-  requirements: ["exigences", "exigence", "requirements"],
-  moc: ["moyens de conformite", "moyen de conformite", "moc", "means of compliance"],
+/** Intitulés reconnus, à l'accent et à la casse près. */
+const DOCUMENT_ALIASES = [
+  "document de certification",
+  "document",
+  "famille de coversheet",
+  "famille",
+  "coversheet",
+  "type de document",
+];
+const MOC_ALIASES = ["moyens de conformite", "moyen de conformite", "moc", "means of compliance"];
+const REQUIREMENT_ALIASES = ["exigences", "exigence", "requirements", "requirement"];
+
+const BLOCK_COLUMNS = {
+  documentType: DOCUMENT_ALIASES,
+  requirements: REQUIREMENT_ALIASES,
+  moc: MOC_ALIASES,
   text: ["redaction", "texte", "justification"],
   source: ["coversheet source", "source"],
-} as const;
-
-type ColumnKey = keyof typeof COLUMN_ALIASES;
+};
+const DOCUMENT_COLUMNS = {
+  documentType: DOCUMENT_ALIASES,
+  name: ["nom complet", "nom", "intitule", "titre"],
+  moc: MOC_ALIASES,
+  introduction: ["introduction", "phrase d ouverture", "ouverture"],
+  conclusion: ["conclusion", "phrase de cloture", "cloture"],
+};
+const PLAN_COLUMNS = {
+  requirements: REQUIREMENT_ALIASES,
+  documentType: DOCUMENT_ALIASES,
+  moc: MOC_ALIASES,
+};
 
 export interface WorkbookIssue {
-  /** Numero de ligne tel qu'affiche dans Excel, pour pouvoir y retourner. */
+  sheet: string;
+  /** Numéro de ligne tel qu'affiché dans Excel, 0 pour la feuille entière. */
   row: number;
   message: string;
+  /** Vrai si la ligne n'a pas été retenue ; faux pour une simple remarque. */
+  rejected: boolean;
 }
 
 export interface WorkbookParseResult {
   library: TemplateLibrary;
   issues: WorkbookIssue[];
-  /** Lignes de donnees rencontrees, retenues ou non. */
+  /** Lignes de données rencontrées dans la feuille des blocs, retenues ou non. */
   rowsRead: number;
+}
+
+export interface WorkbookSheet {
+  sheet: string;
+  data: unknown[][];
 }
 
 function normalizeHeader(value: unknown): string {
@@ -64,167 +98,198 @@ function normalizeHeader(value: unknown): string {
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (value instanceof Date) return value.toISOString().slice(0, 10);
-  return String(value).trim();
+  return String(value).replace(/\r\n?/g, "\n").trim();
 }
 
+type Row<K extends string> = { row: number; at: (key: K) => string };
+
 /**
- * Localise la ligne d'en-tete et la position de chaque colonne.
- * L'ordre des colonnes n'est pas impose : seul leur intitule compte, ce qui
- * evite qu'une colonne inseree a la main casse la lecture.
+ * Lignes de données d'une feuille, lues par intitulé de colonne.
+ *
+ * L'ordre des colonnes n'est pas imposé : une colonne insérée à la main ne
+ * casse donc rien. Les lignes entièrement vides sont sautées.
  */
-function locateColumns(rows: unknown[][]):
-  | { headerRow: number; columns: Partial<Record<ColumnKey, number>> }
-  | undefined {
-  for (let index = 0; index < Math.min(rows.length, 20); index += 1) {
-    const headers = (rows[index] ?? []).map(normalizeHeader);
-    const columns: Partial<Record<ColumnKey, number>> = {};
-
-    for (const [key, aliases] of Object.entries(COLUMN_ALIASES) as [ColumnKey, readonly string[]][]) {
-      const position = headers.findIndex((header) => aliases.includes(header));
-      if (position >= 0) columns[key] = position;
+function readTable<K extends string>(
+  data: unknown[][],
+  aliases: Record<K, string[]>,
+  required: NoInfer<K>[],
+): Row<K>[] | undefined {
+  const keys = Object.keys(aliases) as K[];
+  for (let index = 0; index < Math.min(data.length, 20); index += 1) {
+    const headers = (data[index] ?? []).map(normalizeHeader);
+    const columns = new Map<K, number>();
+    for (const key of keys) {
+      const position = headers.findIndex((header) => aliases[key].includes(header));
+      if (position >= 0) columns.set(key, position);
     }
+    if (!required.every((key) => columns.has(key))) continue;
 
-    if (columns.documentType !== undefined && columns.requirements !== undefined) {
-      return { headerRow: index, columns };
-    }
+    return data.slice(index + 1).flatMap((cells, offset) => {
+      const at = (key: K) => {
+        const column = columns.get(key);
+        return column === undefined ? "" : cellText(cells?.[column]);
+      };
+      return keys.some((key) => at(key)) ? [{ row: index + offset + 2, at }] : [];
+    });
   }
   return undefined;
 }
 
-/** Moyens de conformite d'une cellule : "0", "4, 6", "MoC 3", "S". */
-function parseMocCell(value: string): string[] {
-  if (!value) return [];
-  const viaLabel = extractMocIds(value);
-  if (viaLabel.length) return viaLabel;
-  return value
-    .split(/[,;/&\s]+/)
-    .map((token) => token.trim().toUpperCase())
-    .filter((token) => /^(?:[0-9]|[A-Z])$/.test(token));
-}
-
-/** Convertit les lignes d'une feuille en bibliotheque de blocs types. */
-export function parseWorkbookRows(rows: unknown[][]): WorkbookParseResult {
-  const located = locateColumns(rows);
-  if (!located) {
+/** Lit la feuille des blocs types. */
+export function parseBlockRows(data: unknown[][], sheet = BLOCKS_SHEET): WorkbookParseResult {
+  const rows = readTable(data, BLOCK_COLUMNS, ["documentType", "requirements"]);
+  if (!rows) {
     return {
       library: EMPTY_LIBRARY,
       rowsRead: 0,
       issues: [
         {
+          sheet,
           row: 0,
+          rejected: true,
           message:
-            'En-tetes introuvables. La feuille doit comporter au moins les colonnes "Document de certification" et "Exigences". Repartez du modele telechargeable.',
+            "En-têtes introuvables. La feuille doit comporter au moins les colonnes « Document de certification » et « Exigences ». Repartez du modèle téléchargeable.",
         },
       ],
     };
   }
 
-  const { headerRow, columns } = located;
   const issues: WorkbookIssue[] = [];
   const templates: BlockTemplate[] = [];
-  // Une meme combinaison ne peut porter qu'une redaction : un doublon serait
-  // silencieusement ecrase, on prefere le dire.
   const seen = new Map<string, number>();
-  let rowsRead = 0;
+  const note = (row: number, message: string, rejected = false) =>
+    issues.push({ sheet, row, message, rejected });
 
-  for (let index = headerRow + 1; index < rows.length; index += 1) {
-    const row = rows[index] ?? [];
-    const at = (key: ColumnKey) =>
-      columns[key] === undefined ? "" : cellText(row[columns[key]!]);
-
+  for (const { row, at } of rows) {
     const documentType = at("documentType");
-    const requirementsCell = at("requirements");
-    const text = columns.text === undefined ? "" : String(row[columns.text] ?? "").trim();
-
-    // Ligne entierement vide : fin de tableau ou trou de mise en page.
-    if (!documentType && !requirementsCell && !text) continue;
-
-    rowsRead += 1;
-    const excelRow = index + 1;
+    const cited = at("requirements");
+    const text = at("text");
 
     if (!documentType) {
-      issues.push({
-        row: excelRow,
-        message: "Document de certification absent : ligne ignoree.",
-      });
+      note(row, "Document de certification absent : ligne ignorée.", true);
       continue;
     }
-
-    const requirements = parseRequirementList(requirementsCell);
+    const requirements = parseRequirementList(cited);
     if (!requirements.length) {
-      issues.push({
-        row: excelRow,
-        message: `Aucune exigence reconnue dans "${requirementsCell || "(vide)"}" : ligne ignoree.`,
-      });
+      note(row, `Aucune exigence reconnue dans « ${cited || "(vide)"} » : ligne ignorée.`, true);
       continue;
     }
 
-    const key = `${documentType.toUpperCase()}::${requirements.map((r) => r.id).sort().join("|")}`;
-    const previous = seen.get(key);
-    if (previous !== undefined) {
-      issues.push({
-        row: excelRow,
-        message: `Meme document et memes exigences qu'a la ligne ${previous} : cette ligne remplace la precedente.`,
-      });
-    }
-    seen.set(key, excelRow);
-
-    if (!text) {
-      issues.push({
-        row: excelRow,
-        message: "Redaction vide : le regroupement est retenu, mais rien ne sera restitue.",
-      });
-    }
-
-    const mocIds = parseMocCell(at("moc"));
-    const source = at("source");
-
-    templates.push({
+    const mocIds = parseMocInput(at("moc"));
+    const template: BlockTemplate = {
       documentType,
       requirements,
+      citation: saysMoreThanReferences(cited) ? cited.replace(/\s*\n\s*/g, ", ") : undefined,
       text: text || undefined,
       mocIds: mocIds.length ? mocIds : undefined,
-      source: source || undefined,
-    });
+      source: at("source") || undefined,
+    };
+
+    // Une même combinaison ne porte qu'une rédaction : un doublon serait
+    // silencieusement écrasé, on préfère le dire.
+    const key = templateKey(template);
+    const previous = seen.get(key);
+    if (previous !== undefined) {
+      note(
+        row,
+        `Même document et mêmes exigences qu'à la ligne ${previous} : cette ligne remplace la précédente.`,
+      );
+    }
+    seen.set(key, row);
+    if (!text) note(row, "Rédaction vide : le regroupement est retenu, le texte restera à écrire.");
+    templates.push(template);
   }
 
-  return { library: mergeTemplates(EMPTY_LIBRARY, templates), issues, rowsRead };
+  return { library: mergeTemplates(EMPTY_LIBRARY, templates), issues, rowsRead: rows.length };
 }
 
-export interface WorkbookSheet {
-  sheet: string;
-  data: unknown[][];
+function parseDocumentRows(data: unknown[][]): DocumentProfile[] {
+  const rows = readTable(data, DOCUMENT_COLUMNS, ["documentType"]) ?? [];
+  return rows
+    .filter(({ at }) => at("documentType"))
+    .map(({ at }) => {
+      const mocIds = parseMocInput(at("moc"));
+      return {
+        documentType: normalizeDocumentType(at("documentType")),
+        name: at("name") || undefined,
+        mocIds: mocIds.length ? mocIds : undefined,
+        introduction: at("introduction") || undefined,
+        conclusion: at("conclusion") || undefined,
+      };
+    });
+}
+
+function parsePlanRows(data: unknown[][], issues: WorkbookIssue[]): PlanLine[] {
+  const rows = readTable(data, PLAN_COLUMNS, ["requirements", "documentType"]) ?? [];
+  return rows.flatMap(({ row, at }) => {
+    const requirements = parseRequirementList(at("requirements"));
+    if (!requirements.length) {
+      issues.push({
+        sheet: PLAN_SHEET,
+        row,
+        rejected: true,
+        message: `Exigence non reconnue dans « ${at("requirements") || "(vide)"} » : ligne ignorée.`,
+      });
+      return [];
+    }
+    // Une cellule peut citer plusieurs documents : "SSA, LTR". Vide, elle garde
+    // l'exigence dans le périmètre, le document restant à décider.
+    const named = at("documentType").split(/[,;\n]+/).map(normalizeDocumentType).filter(Boolean);
+    const documents = named.length ? named : [""];
+    const mocIds = parseMocInput(at("moc"));
+    return documents.flatMap((documentType) =>
+      requirements.map((requirement) => ({ requirement, documentType, mocIds })),
+    );
+  });
 }
 
 /**
- * Choisit la feuille a lire dans un classeur.
+ * Lit un classeur entier.
  *
- * La feuille attendue passe en premier ; a defaut on retient la premiere qui
- * donne des blocs, ce qui evite qu'un onglet renomme ou duplique bloque la
- * lecture. La feuille d'exemples fournie avec le modele est ecartee : elle est
- * la pour montrer, pas pour etre chargee.
+ * La feuille des blocs attendue passe en premier ; à défaut, on retient la
+ * première qui donne des blocs, pour qu'un onglet renommé ne bloque rien. Les
+ * feuilles d'exemple et de mode d'emploi sont écartées.
  */
 export function readSheets(sheets: WorkbookSheet[]): WorkbookParseResult {
-  const isExample = (name: string) => /exemple|example/i.test(name);
-  const ordered = [
-    ...sheets.filter((s) => s.sheet.trim().toLowerCase() === DATA_SHEET.toLowerCase()),
-    ...sheets.filter(
-      (s) => s.sheet.trim().toLowerCase() !== DATA_SHEET.toLowerCase() && !isExample(s.sheet),
-    ),
-  ];
+  const normalized = (name: string) => normalizeHeader(name);
+  const named = (name: string) =>
+    sheets.find((s) => normalized(s.sheet) === normalized(name));
+  const reserved = [DOCUMENTS_SHEET, PLAN_SHEET].map(normalized);
 
-  let fallback: WorkbookParseResult | undefined;
-  for (const { data } of ordered) {
-    const parsed = parseWorkbookRows(data);
-    if (parsed.library.templates.length) return parsed;
-    fallback ??= parsed;
-  }
-
-  return (
-    fallback ?? {
-      library: EMPTY_LIBRARY,
-      issues: [{ row: 0, message: "Aucune feuille exploitable dans ce classeur." }],
-      rowsRead: 0,
-    }
+  const candidates = sheets.filter(
+    (s) =>
+      !reserved.includes(normalized(s.sheet)) && !/exemple|example|mode d emploi/.test(normalized(s.sheet)),
   );
+  const expected = named(BLOCKS_SHEET);
+  if (expected) candidates.sort((a, b) => Number(b === expected) - Number(a === expected));
+
+  let result: WorkbookParseResult | undefined;
+  for (const { sheet, data } of candidates) {
+    const parsed = parseBlockRows(data, sheet);
+    if (parsed.library.templates.length) {
+      result = parsed;
+      break;
+    }
+    result ??= parsed;
+  }
+  result ??= {
+    library: EMPTY_LIBRARY,
+    issues: [
+      { sheet: "", row: 0, rejected: true, message: "Aucune feuille exploitable dans ce classeur." },
+    ],
+    rowsRead: 0,
+  };
+
+  const documents = named(DOCUMENTS_SHEET);
+  const plan = named(PLAN_SHEET);
+  const profiles = documents ? parseDocumentRows(documents.data) : [];
+  const lines = plan ? parsePlanRows(plan.data, result.issues) : [];
+  return {
+    ...result,
+    library: {
+      ...result.library,
+      profiles: profiles.length ? profiles : undefined,
+      plan: lines.length ? lines : undefined,
+    },
+  };
 }

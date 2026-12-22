@@ -19,7 +19,7 @@
  * une version semantique (vecteurs calcules localement) viendra derriere la
  * meme interface, sans rien changer a l'interface utilisateur.
  */
-import { tokenize } from "./coherence";
+import { tokenize } from "./chapters";
 import { splitPlaceholders } from "./placeholders";
 import type { DocumentChapter } from "./types";
 
@@ -45,16 +45,15 @@ export interface ChapterScorer {
 /**
  * Requete associee a un repere.
  *
- * La phrase qui entoure le repere EST la question : "The SyDMP references in
- * §x.x the other plans describing the activities to be performed" demande le
- * chapitre qui liste les plans. L'utilisateur n'a donc rien a saisir.
+ * La phrase qui entoure le repere EST la question : "Wiring is routed as
+ * drawn in §x.x" demande le chapitre qui montre le cablage. L'utilisateur n'a donc rien a saisir.
  *
  * On decoupe a la proposition et non a la phrase, parce qu'une phrase porte
  * souvent deux reperes ("classified in §x.x, and probabilities demonstrated in
  * §x.x") : prendre la phrase entiere donnerait deux fois la meme requete, donc
  * deux fois le meme classement, ce qui n'aiderait personne.
  */
-const CLAUSE_BREAK = /(?:[.!?]|;|,\s+(?:and|or|et|ou|which|while)\b)/gi;
+const CLAUSE_BREAK = /(?:[.!?](?=\s|$)|;|\n\s*(?=[-•●○–−])|,\s+(?:and|or|et|ou|which|while)\b)/gi;
 
 /** Nombre minimal de termes significatifs pour qu'une requete vaille la peine. */
 const MIN_QUERY_TOKENS = 3;
@@ -81,7 +80,9 @@ export function queryForSlot(text: string, slotIndex: number): string {
   // partie de la question posee au document.
   for (const part of splitPlaceholders(text)) {
     if (part.kind === "text") {
-      plain += part.text;
+      // "ref. [2]" designe un document, pas un sujet, et son point couperait
+      // la phrase en deux.
+      plain += part.text.replace(/\bref\.?\s*\[\d+\]/gi, " ");
       continue;
     }
     if (part.index === slotIndex) found = plain.length;
@@ -106,7 +107,7 @@ export function queryForSlot(text: string, slotIndex: number): string {
   let segment = plain.slice(start, end);
 
   // Deux reperes dans une meme proposition, sans virgule pour les separer :
-  // "tests (§x.x) and the good functioning in flight test (§x.x)". Leur donner
+  // "wiring (§x.x) and connectors (§x.x)". Leur donner
   // la proposition entiere reviendrait a poser deux fois la meme question. On
   // resserre alors sur les mots qui entourent le repere.
   if (segment.split(SLOT_SENTINEL).length > 2) {

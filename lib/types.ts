@@ -61,14 +61,6 @@ export interface RequirementOccurrence extends RequirementRef {
  */
 export type MocId = string;
 
-export interface MocDefinition {
-  id: MocId;
-  labelFr: string;
-  labelEn: string;
-  /** Documents de substantiation typiquement attendus pour ce MoC. */
-  expectedEvidence: string[];
-}
-
 /** En-tete normalise d'un document de certification (coversheet, ACP, OCP). */
 export interface DocumentHeader {
   documentRef?: string;
@@ -85,19 +77,6 @@ export interface DocumentHeader {
   classification?: string;
 }
 
-/** Renvoi vers un chapitre d'un document de substantiation. */
-export interface ChapterCitation {
-  /** Numero de chapitre tel que cite, ex. "4.3.2". */
-  chapter: string;
-  /** Titre annonce par la citation, si present. */
-  claimedTitle?: string;
-  /** Reference du document cite, ex. "DOC-27-SAF-0142". */
-  documentRef?: string;
-  /** Issue du document cite si precisee. */
-  documentIssue?: string;
-  raw: string;
-}
-
 /** Chapitre reellement trouve dans un PDF de substantiation. */
 export interface DocumentChapter {
   number: string;
@@ -107,70 +86,18 @@ export interface DocumentChapter {
   body: string;
 }
 
-export type CheckStatus = "ok" | "warning" | "error" | "info";
-
-/** Resultat unitaire d'un controle, affichable et exportable. */
-export interface CheckResult {
-  id: string;
-  status: CheckStatus;
-  /** Libelle court du controle effectue. */
-  label: string;
-  /** Explication destinee au redacteur : ce qui est attendu, ce qui est vu. */
-  detail: string;
-  /** Localisation pour permettre la verification manuelle. */
-  location?: { page?: number; section?: string; field?: string };
-  /** Action proposee au redacteur. Jamais appliquee automatiquement. */
-  suggestion?: string;
-}
-
-/**
- * Couverture d'une exigence par un document de certification.
- *
- * C'est une ligne du tableau de conformite de l'ACP : telle exigence est
- * traitee par tel document, sous tel moyen de conformite. Sert au recoupement,
- * pas a la redaction.
- */
-export interface CoverageRecord {
-  requirement: RequirementRef;
-  /** Reference du document de certification qui couvre l'exigence. */
-  documentRef: string;
-  documentIssue?: string;
-  mocIds: MocId[];
-}
-
-/** Document de certification joint a une coversheet. */
-export interface EnclosedDocument {
-  /** Reference telle qu'elle figure dans la coversheet. */
-  ref: string;
-  issue?: string;
-  title?: string;
-}
-
 /**
  * Bloc du Compliance Statement : une ou plusieurs exigences traitees ensemble,
  * et la justification qui explique comment le document joint y repond.
  */
 export interface RequirementGroup {
   requirements: RequirementRef[];
+  /** Citation a reprendre mot pour mot, quand elle dit plus que les references. */
+  citation?: string;
   /** Moyens de conformite propres au bloc, qui peuvent differer du document. */
   mocIds: MocId[];
-  /** Justification a rediger. Toujours vide a la generation. */
+  /** Justification. Absente quand le classeur n'en porte pas. */
   justification?: string;
-}
-
-/**
- * Coversheet d'un document de certification.
- *
- * Une coversheet accompagne un document (parfois un lot) et rassemble toutes
- * les exigences que ce document traite, groupees par bloc de justification.
- */
-export interface Coversheet {
-  /** Famille du document, ex. "SSA", "SyDAS", "VVS". Sert de cle de regroupement. */
-  documentType: string;
-  enclosed: EnclosedDocument[];
-  mocIds: MocId[];
-  groups: RequirementGroup[];
-  header: DocumentHeader;
 }
 
 /** Document ACP/OCP apres analyse. */

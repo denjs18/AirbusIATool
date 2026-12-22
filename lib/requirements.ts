@@ -54,9 +54,9 @@ const RE_JAR = new RegExp(
   String.raw`\bJAR[\s-]?(\d{2}\.\d{1,4})(${SUBPARAGRAPH.source})?`,
   "gi",
 );
-/** AMC 25.1309, AMC 25-11, AMC 20-115 */
+/** AMC 25.1309, AMC 25-11, AMC 20-115, AMC 20-115D */
 const RE_AMC = new RegExp(
-  String.raw`\bAMC[\s-]?(\d{2}(?:\.\d{1,4}|-\d{1,4}))(${SUBPARAGRAPH.source})?`,
+  String.raw`\bAMC[\s-]?(\d{2}(?:\.\d{1,4}|-\d{1,4}(?:[A-Z]\b)?))(${SUBPARAGRAPH.source})?`,
   "gi",
 );
 /** 14 CFR 25.671, FAR 25.671 */
@@ -65,7 +65,7 @@ const RE_FAR = new RegExp(
   "gi",
 );
 /**
- * CRI F-28, CRI-SE 20, CRI SE 25, CRI F-34.
+ * CRI ZZ-101, CRI-ZZ 20, CRI ZZ 25.
  * La partie lettre et la partie numero sont capturees separement pour produire
  * un identifiant unique quelle que soit la ponctuation d'origine.
  */
@@ -84,8 +84,19 @@ const RE_ESF =
  */
 const RE_QUALIFIER = /\b(?:(Am(?:d?t|endment))\.?\s*(\d{1,3})|(ch)(?:apter)?\.?\s*(\d{1,3}))\b/i;
 
-/** "Appendix 1", "Appendix 1 & 3", "Appendices 1 and 3" */
-const RE_APPENDIX = /\bAppendi(?:x|ces)\s*((?:\d{1,2}(?:\s*(?:&|and|et|,)\s*)?)+)/i;
+/**
+ * Edition d'un CRI ou d'une AMC ("issue 2", "issue D"). Reservee a ces
+ * references : sur un paragraphe CS, une "issue" a proximite est celle du
+ * document joint, pas celle de l'exigence.
+ */
+const RE_ISSUE_QUALIFIER = /^[\s,(]*iss(?:ue|\.)?\s*(\d{1,2}|[A-Z])\b/i;
+
+/** "Appendix 1", "Appendix 1 & 3", "Appendices 1 and 3", "Appendix 1 and Appendix 3" */
+const APPENDIX_WORD = String.raw`(?:Appendi(?:x|ces)|APPENDI(?:X|CES)|appendi(?:x|ces))`;
+const APPENDIX_ITEM = String.raw`(?:\d{1,2}|[A-Z])\b`;
+const RE_APPENDIX = new RegExp(
+  String.raw`\b${APPENDIX_WORD}\s*(${APPENDIX_ITEM}(?:\s*(?:&|and|et|,)\s*(?:${APPENDIX_WORD}\s*)?${APPENDIX_ITEM})*)`,
+);
 
 /**
  * Numero de paragraphe canonique : les zeros de tete de la partie decimale
@@ -133,7 +144,7 @@ function collect(
     const paragraph =
       shape === "item"
         ? `${m[1].toUpperCase()}-${m[2]}`
-        : normalizeParagraph(m[1].replace(/\s+/g, ""));
+        : normalizeParagraph(m[1].replace(/\s+/g, "").toUpperCase());
 
     out.push({
       kind,
@@ -205,24 +216,42 @@ export function extractMocIds(fragment: string): MocId[] {
   return [...found].sort();
 }
 
-/** Qualifieur ("Amdt 23", "ch. 11") lu juste apres la reference. */
-function qualifierNear(text: string, index: number, raw: string): string | undefined {
-  const window = text.slice(index + raw.length, index + raw.length + 24);
-  const m = RE_QUALIFIER.exec(window);
+/**
+ * Texte qui suit une reference, borne a la reference suivante.
+ *
+ * Sans cette borne, "CS 25.671(a), CS 25.672(a) Amdt 23" attribuait
+ * l'amendement 23 aux deux exigences, alors que la premiere n'en porte aucun.
+ */
+function tailOf(text: string, start: number, nextIndex: number | undefined, length: number): string {
+  return text.slice(start, Math.min(start + length, nextIndex ?? text.length));
+}
+
+const ITEM_KINDS: RequirementKind[] = ["CRI", "SC", "ESF"];
+
+/** Qualifieur ("Amdt 23", "ch. 11", "issue 2") lu juste apres la reference. */
+function qualifierIn(kind: RequirementKind, tail: string): string | undefined {
+  if (kind === "AMC" || ITEM_KINDS.includes(kind)) {
+    const issue = RE_ISSUE_QUALIFIER.exec(tail);
+    if (issue) return `issue ${issue[1].toUpperCase()}`;
+  }
+  const m = RE_QUALIFIER.exec(tail.slice(0, 24));
   if (!m) return undefined;
   return m[1] ? `Amdt ${m[2]}` : `ch. ${m[4]}`;
 }
 
 /** Appendices cites juste apres la reference, pour les CRI notamment. */
-function appendicesNear(text: string, index: number, raw: string): string[] | undefined {
-  const window = text.slice(index + raw.length, index + raw.length + 40);
-  const m = RE_APPENDIX.exec(window);
-  const numbers = m?.[1].match(/\d{1,2}/g);
-  return numbers?.length ? numbers : undefined;
+function appendicesIn(tail: string): string[] | undefined {
+  const list = RE_APPENDIX.exec(tail)?.[1]
+    .replace(new RegExp(APPENDIX_WORD, "g"), " ")
+    .match(/\b(?:\d{1,2}|[A-Z])\b/g);
+  return list?.length ? list : undefined;
 }
 
 /** Une ligne se terminant par un debut de reference se poursuit sur la suivante. */
 const RE_DANGLING_REF = /\b(?:CS|JAR|AMC|FAR|CFR|SC|CRI|ESF)[\s-]?\d{0,2}\.?\s*$/i;
+/** "... interpreted by CRI X-1" suivi, a la ligne, de "Appendix 3". */
+const RE_ENDS_WITH_ITEM = /\b(?:CRI|SC|ESF)[\s-]?[A-Z]{1,3}[\s-]?\d{1,3}\s*$/i;
+const RE_STARTS_WITH_APPENDIX = /^Appendi(?:x|ces)\b/i;
 
 /**
  * Decoupe une page en segments d'une ligne logique.
@@ -241,7 +270,11 @@ export function pageToSegments(rawText: string): string[] {
   const segments: string[] = [];
   for (const line of lines) {
     const previous = segments[segments.length - 1];
-    if (previous !== undefined && RE_DANGLING_REF.test(previous)) {
+    const split =
+      previous !== undefined &&
+      (RE_DANGLING_REF.test(previous) ||
+        (RE_ENDS_WITH_ITEM.test(previous) && RE_STARTS_WITH_APPENDIX.test(line)));
+    if (split) {
       // Reference coupee par la mise en page : on recolle avec la ligne suivante.
       segments[segments.length - 1] = `${previous} ${line}`;
     } else {
@@ -287,17 +320,19 @@ export function extractOccurrencesFromPage(
     }
     const mocIds = extractMocIds(mocScope);
 
-    for (const match of matches) {
-      if (seenPositions.has(match.index)) continue;
+    matches.forEach((match, position) => {
+      if (seenPositions.has(match.index)) return;
       seenPositions.add(match.index);
+      const next = matches.slice(position + 1).find((other) => other.index > match.index)?.index;
+      const tail = tailOf(segment, match.index + match.raw.length, next, 48);
 
       occurrences.push({
         id: formatRequirementId(match.kind, match.paragraph, match.subparagraph),
         kind: match.kind,
         paragraph: match.paragraph,
         subparagraph: match.subparagraph,
-        qualifier: qualifierNear(segment, match.index, match.raw),
-        appendices: appendicesNear(segment, match.index, match.raw),
+        qualifier: qualifierIn(match.kind, tail),
+        appendices: appendicesIn(tail),
         raw: match.raw,
         page,
         context: segment,
@@ -305,59 +340,80 @@ export function extractOccurrencesFromPage(
         // a l'une plutot qu'a l'autre : on ne devine pas, on laisse vide.
         mocIds: matches.length > 1 ? [] : mocIds,
       });
-    }
+    });
   });
 
   return occurrences;
 }
 
 /**
- * Deduplique les occurrences en exigences uniques.
- * Les qualifieurs et appendices rencontres sont conserves a la premiere
- * occurrence qui les porte.
+ * Citation complete d'une exigence : reference, version, appendices.
+ *
+ * C'est aussi la cle qui distingue deux exigences. L'identifiant seul ne suffit
+ * pas : une meme exigence interpretee par l'appendice 1 puis par l'appendice 3
+ * d'un CRI donne deux justifications differentes, et un paragraphe a
+ * l'amendement 23 n'est pas le meme texte qu'a l'amendement 27. Tant que la cle
+ * se limitait a l'identifiant, la seconde redaction remplacait la premiere.
  */
-export function dedupeRequirements(
-  occurrences: RequirementOccurrence[],
-): RequirementRef[] {
-  const byId = new Map<string, RequirementRef>();
-  for (const occ of occurrences) {
-    const existing = byId.get(occ.id);
-    if (!existing) {
-      byId.set(occ.id, {
-        id: occ.id,
-        kind: occ.kind,
-        paragraph: occ.paragraph,
-        subparagraph: occ.subparagraph,
-        qualifier: occ.qualifier,
-        appendices: occ.appendices,
-        raw: occ.raw,
-      });
-    } else {
-      existing.qualifier ??= occ.qualifier;
-      existing.appendices ??= occ.appendices;
-    }
-  }
-  return [...byId.values()];
+export function requirementKey(requirement: RequirementRef): string {
+  const appendices = requirement.appendices?.length
+    ? ` Appendix ${requirement.appendices.join(" & ")}`
+    : "";
+  const qualifier = requirement.qualifier ? ` ${requirement.qualifier}` : "";
+  return `${requirement.id}${qualifier}${appendices}`;
+}
+
+/** Vrai si la citation `bare` dit la meme chose que `full`, en moins precis. */
+export function isLooserCitation(bare: RequirementRef, full: RequirementRef): boolean {
+  if (bare.id !== full.id) return false;
+  const sameQualifier = !bare.qualifier || bare.qualifier === full.qualifier;
+  const sameAppendices =
+    !bare.appendices?.length || bare.appendices.join() === full.appendices?.join();
+  return sameQualifier && sameAppendices;
 }
 
 /**
- * Regroupe les occurrences par paragraphe (sans sous-alinea).
- * Utile pour les coversheets emises au niveau du paragraphe.
+ * Deduplique des citations en exigences uniques.
+ *
+ * Une citation incomplete ("CS 25.671") est rattachee a la premiere citation
+ * compatible plus precise ("CS 25.671 Amdt 27"). Deux citations qui se
+ * contredisent (amendements ou appendices differents) restent distinctes.
  */
-export function groupByParagraph(
-  occurrences: RequirementOccurrence[],
-): Map<string, RequirementOccurrence[]> {
-  const groups = new Map<string, RequirementOccurrence[]>();
-  for (const occ of occurrences) {
-    const key = `${occ.kind} ${occ.paragraph}`;
-    const bucket = groups.get(key);
-    if (bucket) bucket.push(occ);
-    else groups.set(key, [occ]);
+export function dedupeRequirements(citations: RequirementRef[]): RequirementRef[] {
+  const kept: RequirementRef[] = [];
+  for (const item of citations) {
+    const candidate: RequirementRef = {
+      id: item.id,
+      kind: item.kind,
+      paragraph: item.paragraph,
+      subparagraph: item.subparagraph,
+      qualifier: item.qualifier,
+      appendices: item.appendices,
+      raw: item.raw,
+    };
+    if (kept.some((other) => isLooserCitation(candidate, other))) continue;
+    const looser = kept.findIndex((other) => isLooserCitation(other, candidate));
+    if (looser >= 0) kept[looser] = candidate;
+    else kept.push(candidate);
   }
-  return groups;
+  return kept;
 }
 
-/** Tri de lecture : par nature puis par numero de paragraphe croissant. */
+/**
+ * Sous-alineas d'une citation, separes.
+ *
+ * "(b)(c)(d)" enumere trois alineas ; "(c)(1)" en designe un seul, imbrique.
+ * Une lettre ouvre un alinea, un chiffre precise celui qui precede.
+ */
+export function subparagraphsOf(requirement: RequirementRef): string[] {
+  const atoms: string[] = [];
+  for (const [token] of (requirement.subparagraph ?? "").matchAll(/\([^)]+\)/g)) {
+    if (/^\([a-z]\)$/i.test(token) || !atoms.length) atoms.push(token);
+    else atoms[atoms.length - 1] += token;
+  }
+  return atoms;
+}
+
 /**
  * Exigences citees dans un texte libre : cellule de tableau, ligne collee,
  * saisie a la main. Meme lecture que dans un document, mais sur un fragment.
@@ -366,14 +422,34 @@ export function parseRequirementList(text: string): RequirementRef[] {
   return dedupeRequirements(extractOccurrencesFromPage(text, 1));
 }
 
+/**
+ * Vrai si un intitule dit plus que la liste de ses references, par exemple
+ * "JAR 25.1309(a) as interpreted by CRI X-1 Appendix 1". Un tel intitule doit
+ * etre repris mot pour mot : le reduire a une liste perdrait le lien entre
+ * l'exigence et son interpretation.
+ */
+export function saysMoreThanReferences(text: string): boolean {
+  let rest = repairParagraphSpacing(normalizeExtractedText(text));
+  for (const pattern of [RE_CS, RE_JAR, RE_AMC, RE_FAR, RE_CRI, RE_SC, RE_ESF]) {
+    rest = rest.replace(pattern, " ");
+  }
+  rest = rest
+    .replace(new RegExp(RE_APPENDIX.source, "g"), " ")
+    .replace(new RegExp(RE_QUALIFIER.source, "gi"), " ")
+    .replace(/\biss(?:ue|\.)?\s*(?:\d{1,2}|[A-Z])\b/gi, " ")
+    .replace(/\b(?:and|et|at)\b/gi, " ");
+  return /[A-Za-z]{2}/.test(rest);
+}
+
+/** Tri de lecture : par nature, puis par numero de paragraphe, puis par version. */
 export function sortRequirements(refs: RequirementRef[]): RequirementRef[] {
   const kindOrder: RequirementKind[] = ["CS", "JAR", "AMC", "FAR", "SC", "CRI", "ESF"];
-  return [...refs].sort((a, b) => {
-    const byKind = kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind);
-    if (byKind !== 0) return byKind;
-    const numA = Number(a.paragraph.replace(/[^0-9.]/g, "").split(".")[1] ?? 0);
-    const numB = Number(b.paragraph.replace(/[^0-9.]/g, "").split(".")[1] ?? 0);
-    if (numA !== numB) return numA - numB;
-    return (a.subparagraph ?? "").localeCompare(b.subparagraph ?? "");
-  });
+  const natural = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
+  return [...refs].sort(
+    (a, b) =>
+      kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) ||
+      natural(a.paragraph, b.paragraph) ||
+      natural(a.subparagraph ?? "", b.subparagraph ?? "") ||
+      natural(requirementKey(a), requirementKey(b)),
+  );
 }

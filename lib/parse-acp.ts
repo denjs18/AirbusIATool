@@ -5,19 +5,21 @@
  * facon dispersee. L'objectif est d'en sortir une liste exploitable, avec la
  * page et la section d'origine de chaque citation pour permettre la relecture.
  */
+import { readHeading } from "./chapters";
 import { parseHeader } from "./headers";
 import {
   dedupeRequirements,
   extractOccurrencesFromPage,
+  isLooserCitation,
   sortRequirements,
 } from "./requirements";
 import type {
+  MocId,
   ParsedPlan,
   PdfDocumentText,
   RequirementOccurrence,
+  RequirementRef,
 } from "./types";
-
-const RE_HEADING = /^(\d+(?:\.\d+){0,4})\.?\s+(\S.{2,140})$/;
 
 interface TextBlock {
   page: number;
@@ -48,11 +50,10 @@ export function splitIntoBlocks(pages: PdfDocumentText["pages"]): TextBlock[] {
       const line = rawLine.trim();
       if (!line) continue;
 
-      const heading = line.match(RE_HEADING);
-      const isSommaire = /\.{3,}\s*\d{1,4}\s*$/.test(line);
-      if (heading && !isSommaire && /[a-zA-Z]{3}/.test(heading[2])) {
+      const heading = readHeading(line);
+      if (heading) {
         flush();
-        section = `${heading[1]} ${heading[2]}`.trim();
+        section = `${heading.number} ${heading.title}`.trim();
       }
       buffer.push(line);
     }
@@ -89,10 +90,18 @@ export function parsePlan(document: PdfDocumentText): ParsedPlan {
 }
 
 /** Occurrences d'une exigence donnee, dans l'ordre des pages. */
-export function occurrencesOf(plan: ParsedPlan, requirementId: string): RequirementOccurrence[] {
+export function occurrencesOf(
+  plan: ParsedPlan,
+  requirement: RequirementRef,
+): RequirementOccurrence[] {
   return plan.occurrences
-    .filter((occurrence) => occurrence.id === requirementId)
+    .filter((occurrence) => isLooserCitation(occurrence, requirement))
     .sort((a, b) => a.page - b.page);
+}
+
+/** Moyens de conformite releves pour une exigence, sans doublon. */
+export function mocIdsOf(plan: ParsedPlan, requirement: RequirementRef): MocId[] {
+  return [...new Set(occurrencesOf(plan, requirement).flatMap((o) => o.mocIds))].sort();
 }
 
 /** Statistiques de synthese affichees apres import. */
@@ -102,18 +111,20 @@ export function planStats(plan: ParsedPlan) {
     return acc;
   }, {});
 
-  const withoutMoc = plan.requirements.filter(
-    (requirement) =>
-      !plan.occurrences.some(
-        (occurrence) => occurrence.id === requirement.id && occurrence.mocIds.length > 0,
-      ),
-  );
-
   return {
     pageCount: plan.pageCount,
     occurrenceCount: plan.occurrences.length,
     requirementCount: plan.requirements.length,
     byKind,
-    withoutMoc: withoutMoc.map((requirement) => requirement.id),
   };
+}
+
+/**
+ * Vrai si le PDF ne contient presque pas de texte : c'est alors un document
+ * numerise, dont les pages sont des images. Il faut le dire, sinon l'utilisateur
+ * voit "0 exigence" et croit a un plan vide.
+ */
+export function looksScanned(document: PdfDocumentText): boolean {
+  const characters = document.pages.reduce((sum, page) => sum + page.text.length, 0);
+  return document.pageCount > 0 && characters / document.pageCount < 40;
 }

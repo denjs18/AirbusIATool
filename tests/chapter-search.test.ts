@@ -25,13 +25,13 @@ const CHAPTERS = [
 ];
 
 const DEUX_REPERES =
-  "Combinations of failures have been classified in §x.x, and adequate failure " +
-  "probabilities are demonstrated in §x.x.";
+  "The severity of each hazard is classified in §x.x, and the computed " +
+  "probabilities are listed in §x.x.";
 
 describe("queryForSlot", () => {
   it("prend la phrase qui entoure le repere comme question", () => {
-    const query = queryForSlot("The SyDMP references in §x.x the other plans.", 0);
-    expect(query).toContain("references");
+    const query = queryForSlot("The Heron note names in §x.x the other plans.", 0);
+    expect(query).toContain("Heron note");
     expect(query).toContain("other plans");
   });
 
@@ -64,12 +64,12 @@ describe("queryForSlot", () => {
 
 describe("rankLexical", () => {
   it("remonte le chapitre dont le titre repond a la question", () => {
-    const [best] = rankLexical("adequate failure probabilities are demonstrated", CHAPTERS);
+    const [best] = rankLexical("the computed probabilities are listed", CHAPTERS);
     expect(best.chapter.number).toBe("4.4");
   });
 
   it("explique pourquoi un chapitre est propose", () => {
-    const [best] = rankLexical("failures have been classified", CHAPTERS);
+    const [best] = rankLexical("the hazard is classified", CHAPTERS);
     expect(best.chapter.number).toBe("3.2");
     expect(best.matched).toContain("classified");
   });
