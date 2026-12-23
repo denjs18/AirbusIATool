@@ -68,7 +68,9 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 :focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
 small { font-size: 0.8125rem; }
 .muted { color: var(--muted); }
-.loading { padding: 4rem; text-align: center; color: var(--muted); }
+.loading { padding: 4rem 1rem; text-align: center; color: var(--muted); }
+.loading-late { visibility: hidden; animation: appear 0s 6s forwards; }
+@keyframes appear { to { visibility: visible; } }
 
 /* Boutons et champs ------------------------------------------------- */
 .btn {

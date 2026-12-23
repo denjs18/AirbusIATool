@@ -63,6 +63,15 @@ async function download(name) {
   return { name: file.suggestedFilename(), bytes: readFileSync(await file.path()), path: await file.path() };
 }
 
+if (!single) {
+  const blocked = await context.newPage();
+  await blocked.route(/\/_next\/.*\.js/, (route) => route.abort());
+  await blocked.goto(url);
+  await blocked.getByText("ne finit pas de s'ouvrir").waitFor({ timeout: 12000 });
+  await blocked.close();
+  step("fichier bloqué : la page le dit");
+}
+
 await page.goto(url);
 await button("Essayer avec des données fictives").click();
 assert.equal(await page.locator(".card").count(), 2);

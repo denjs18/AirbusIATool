@@ -54,7 +54,19 @@ function Main() {
   const [view, setView] = useState<ViewName>("campaign");
   const [opened, setOpened] = useState<string>();
 
-  if (!work.ready) return <p className="loading">Ouverture…</p>;
+  if (!work.ready) {
+    return (
+      <div className="loading">
+        <p>Ouverture…</p>
+        {/* Affiché par la feuille de style au bout de quelques secondes : si un
+            fichier de l'application est bloqué, aucun script ne peut prévenir. */}
+        <p className="loading-late">
+          L'application ne finit pas de s'ouvrir. Le réseau bloque peut-être un de ses fichiers.{" "}
+          <a href="?">Recharger la page</a>
+        </p>
+      </div>
+    );
+  }
 
   const current = work.prepared.find(({ draft }) => draft.id === opened);
   if (current) {
